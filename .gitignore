@@ -1,0 +1,31 @@
+# SwiftPM, Xcode and local builds
+.build*
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+dist/
+*.app/
+*.dmg
+*.zip
+.DS_Store
+
+# Personal Codex profiles, OAuth and local chat data
+.codex/
+CodexMeter/
+DesktopA/
+DesktopB/
+PendingLogins/
+Previous-*/
+auth.json*
+sessions/
+archived_sessions/
+*.sqlite*
+*.db*
+*.jsonl*
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.p12
