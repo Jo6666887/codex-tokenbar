@@ -29,3 +29,12 @@ archived_sessions/
 *.pem
 *.key
 *.p12
+
+# Local title model, environments and per-account title cache
+LocalTitles/
+*.safetensors
+*.gguf
+.venv/
+__pycache__/
+*.pyc
+Desktop[C-Z]/

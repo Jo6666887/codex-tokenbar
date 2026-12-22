@@ -27,17 +27,60 @@ struct Slot {
 @MainActor
 final class AccountManager: ObservableObject {
     @Published var slots = [Slot(name: "A"), Slot(name: "B")]
+    @Published private(set) var notes = UserDefaults.standard.dictionary(forKey:"accountNotes") as? [String:String] ?? [:]
+    func note(_ i:Int) -> String? {
+        slots[i].reading.flatMap { notes[$0.identity] }
+    }
+    func setNote(_ value:String, identity:String) {
+        let trimmed = value.trimmingCharacters(in:.whitespacesAndNewlines)
+        notes[identity] = trimmed.isEmpty ? nil : trimmed
+        prefs.set(notes,forKey:"accountNotes")
+        changed?()
+    }
+    @Published var titleBusy = false
+    @Published var titlePreviewBusy = false
+    @Published var titleRevision = 0
+    @Published var titleReport = UserDefaults.standard.string(forKey:"titleReport") ?? ""
+    @Published var dailyTitles = UserDefaults.standard.bool(forKey:"dailyTitles") {
+        didSet {
+            prefs.set(dailyTitles,forKey:"dailyTitles")
+            if dailyTitles { prefs.set(TitleSchedule.calendar.startOfDay(for:Date()),forKey:"titlesEnabledAt") }
+        }
+    }
     @Published var now = Date()
     @Published var nextPoll = Date()
     @Published private(set) var systemSlot: Int? = 0
     @Published private(set) var selectedProfile: DesktopProfile = .main
     @Published private(set) var switching: Int?
     var active: Int? {
-        switch selectedProfile {
-        case .main: return systemSlot
-        case .independentA: return 0
-        case .independentB: return 1
+        if let index = selectedProfile.slot { return slots.indices.contains(index) ? index : nil }
+        return systemSlot
+    }
+
+    private var unusedSlot: Int? {
+        slots.indices.dropFirst().first { i in
+            !slots[i].configured && slots[i].reading == nil && !hasPending(i)
+                && !hasLogin(folder(i)) && !protectedHome(i)
         }
+    }
+    var canAdd: Bool {
+        loginIndex == nil && switching == nil && pendingURLs.isEmpty &&
+            (slots.count < DesktopProfile.names.count || unusedSlot != nil)
+    }
+    func addAccount() {
+        guard canAdd else { return }
+        let index = unusedSlot ?? slots.count
+        if index == slots.count {
+            slots.append(Slot(name:DesktopProfile.names[index]))
+            prefs.set(slots.count,forKey:"slotCount")
+        }
+        slots[index].issue = nil
+        beginLogin(index)
+        changed?()
+    }
+
+    private func duplicate(_ reading:Reading, excluding index:Int) -> Int? {
+        slots.indices.first { $0 != index && !reading.canUse(other:slots[$0].reading) }
     }
     var closePanel: (() -> Void)?
     var showHistory: (() -> Void)?
@@ -46,6 +89,19 @@ final class AccountManager: ObservableObject {
               let p = DesktopProfile.target(slot:i,mainSlot:systemSlot,hasIndependent:slots[i].configured)
         else { return nil }
         return LocalConversations(home:p == .main ? systemHome : folder(i),identity:r.identity)
+    }
+    @Published private(set) var runningProfiles:[DesktopProfile] = []
+    func runningCount(_ i:Int) -> Int {
+        runningProfiles.filter { ($0.slot ?? systemSlot) == i }.count
+    }
+    func runningLabel(_ i:Int) -> String {
+        let count = runningCount(i)
+        if count > 1 { return "已开 \(count) 个实例" }
+        return count == 0 ? "未打开" : (active == i ? "当前" : "已打开")
+    }
+    private func updateRunning() {
+        let profiles = desktop.profiles()
+        if profiles != runningProfiles { runningProfiles = profiles; changed?() }
     }
     private lazy var desktop = DesktopSwitcher(root:root)
     @Published var loginIndex: Int?
@@ -74,7 +130,7 @@ final class AccountManager: ObservableObject {
     private let binary = CodexBinaryLocator.locate()
     private var lastUpdate = Date.distantPast
 
-    private func folder(_ i: Int) -> URL { root.appendingPathComponent(i == 0 ? "A" : "default",isDirectory:true) }
+    private func folder(_ i: Int) -> URL { root.appendingPathComponent(DesktopProfile.homeName(i),isDirectory:true) }
     private func hasLogin(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:url.appendingPathComponent("auth.json").path) }
 
     init() {
@@ -83,6 +139,8 @@ final class AccountManager: ObservableObject {
         var attrs = URLResourceValues()
         attrs.isExcludedFromBackup = true
         try? local.setResourceValues(attrs)
+        let count = max(2, prefs.integer(forKey:"slotCount"))
+        slots = DesktopProfile.names.prefix(count).map { Slot(name:$0) }
         for i in slots.indices {
             slots[i].configured = hasLogin(folder(i))
             slots[i].reading = load("reading\(i)")
@@ -118,7 +176,7 @@ final class AccountManager: ObservableObject {
     func protectedHome(_ i:Int) -> Bool {
         let fm = FileManager.default
         let path = folder(i)
-        let kind:DesktopProfile = i == 0 ? .independentA : .independentB
+        let kind:DesktopProfile = .independent(i)
         return fm.fileExists(atPath:path.appendingPathComponent("sessions").path)
             || fm.fileExists(atPath:path.appendingPathComponent("archived_sessions").path)
             || kind.dataPath(root:root).map { fm.fileExists(atPath:$0.path) } == true
@@ -131,11 +189,23 @@ final class AccountManager: ObservableObject {
 
     func toggleDesktop() {
         guard let active else { report("请在卡片上选择要打开的账号。"); return }
-        switchAccount(1-active)
+        for offset in 1..<slots.count {
+            let i = (active + offset) % slots.count
+            if slots[i].reading != nil && slots[i].issue == nil && slots[i].error != .signedOut {
+                switchAccount(i)
+                return
+            }
+        }
+        report("请先登录其他账号。")
     }
 
     func switchAccount(_ i: Int, signIn: Bool = false) {
         guard switching == nil, loginIndex == nil, slots.indices.contains(i) else { return }
+        updateRunning()
+        guard runningCount(i) < 2 else {
+            report("检测到这个账号有多个运行实例，已停止启动。请先核对打开的窗口。")
+            return
+        }
         let slot = slots[i]
         guard let expected = slot.reading?.identity,
               let target = DesktopProfile.target(slot:i,mainSlot:systemSlot,hasIndependent:slot.configured || protectedHome(i))
@@ -158,6 +228,7 @@ final class AccountManager: ObservableObject {
                     }
                 }
                 try await desktop.open(target,home:home)
+                updateRunning()
                 select(target)
                 closePanel?()
                 if signIn { nextPoll = Date().addingTimeInterval(20) }
@@ -166,7 +237,9 @@ final class AccountManager: ObservableObject {
                 report("\(slot.name) 号需要重新登录。")
             } catch is MeterError {
                 report("暂时无法核对 \(slot.name) 号的本机登录，请重试。")
-            } catch DesktopSwitcher.Failure.unidentified, DesktopSwitcher.Failure.ambiguous {
+            } catch DesktopSwitcher.Failure.ambiguous {
+                report("检测到同一账号有多个实例，已停止启动。请先核对打开的窗口。")
+            } catch DesktopSwitcher.Failure.unidentified {
                 report("无法识别 ChatGPT 窗口，请先核对已经打开的客户端。")
             } catch {
                 report("无法打开 \(slot.name) 号窗口，请检查 ChatGPT 是否安装在「应用程序」。")
@@ -176,7 +249,9 @@ final class AccountManager: ObservableObject {
 
     func start() {
         desktop.onSelection = { [weak self] p in self?.select(p) }
+        desktop.onRunningChange = { [weak self] in self?.updateRunning() }
         desktop.observe()
+        updateRunning()
         notifications.opened = { [weak self] in self?.showPanel?() }
         if !prefs.bool(forKey:"initialSetup") || CommandLine.arguments.contains("--configure-login") {
             prefs.set(true,forKey:"initialSetup")
@@ -211,13 +286,16 @@ final class AccountManager: ObservableObject {
     }
 
     func tick() {
+        updateRunning()
         now = Date()
+        scheduleTitles()
         if now >= nextPoll { refresh() }
         if now >= nextNews { fetchNews() }
         changed?()
     }
 
     func opened() {
+        updateRunning()
         now = Date()
         if now.timeIntervalSince(lastUpdate) >= 90 { refresh() }
         if now >= nextNews { fetchNews() }
@@ -273,7 +351,7 @@ final class AccountManager: ObservableObject {
                     switch await read(folder(i)) {
                     case .failure(let e): slots[i].error = e
                     case .success(let r):
-                        if slots[1-i].reading?.identity == r.identity || (slots[i].reading != nil && slots[i].reading?.identity != r.identity) {
+                        if duplicate(r, excluding:i) != nil || (slots[i].reading != nil && slots[i].reading?.identity != r.identity) {
                             slots[i].issue = "账号不符，请重新登录"
                         } else { apply(r,i) }
                     }
@@ -403,7 +481,7 @@ final class AccountManager: ObservableObject {
     }
 
     func beginLogin(_ i: Int) {
-        guard loginIndex == nil, switching == nil else { return }
+        guard loginIndex == nil, switching == nil, pendingURLs.isEmpty else { return }
         if (protectedHome(i) || systemSlot == i) && slots[i].reading != nil {
             switchAccount(i, signIn:true)
             return
@@ -439,7 +517,7 @@ final class AccountManager: ObservableObject {
     }
     func hasPending(_ i: Int) -> Bool { pendingURLs[i] != nil }
     func validate(_ i: Int) {
-        guard let directory = pendingURLs[i] else { return }
+        guard loginIndex == nil || loginIndex == i, let directory = pendingURLs[i] else { return }
         status = "正在核对账号和额度…"
         loginIndex = i
         prefs.set("validating",forKey:"loginPhase")
@@ -451,16 +529,16 @@ final class AccountManager: ObservableObject {
                 status = "授权已保留，暂时无法核对额度。稍后会自动重试。"
                 return
             }
-            if !r.canUse(other: slots[1-i].reading) {
-                status = "Chrome 选中的是 \(slots[1-i].name) 号 \(r.alias)，请点登录并选另一个账号。"
+            if let other = duplicate(r, excluding:i) {
+                status = "Chrome 选中的是 \(slots[other].name) 号 \(r.alias)，请点登录并选另一个账号。"
                 prefs.set("duplicate",forKey:"loginPhase")
-                slots[i].issue = "与 \(slots[1-i].name) 号重复"
+                slots[i].issue = "与 \(slots[other].name) 号重复"
                 pendingURLs[i] = nil
                 prefs.removeObject(forKey:"pending\(i)")
                 post(Notice("login.\(UUID())","两个账号相同","请在 Chrome 的授权页选择另一个账号，原来的登录未变。"))
                 return
             }
-            if i == 1 && slots[0].reading == nil {
+            if i != 0 && slots[0].reading == nil {
                 status = "已授权，等 A 号读到额度后自动核对。"
                 return
             }

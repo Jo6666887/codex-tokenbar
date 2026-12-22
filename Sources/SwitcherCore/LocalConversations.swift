@@ -48,17 +48,22 @@ public struct LocalConversations: Sendable {
             let (rows, next) = try listPage(archived:archived,cursor:cursor)
             for t in rows {
                 guard let id = t["id"] as? String, UUID(uuidString:id) != nil, ids.insert(id).inserted else { continue }
-                let name = (t["name"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-                let preview = (t["preview"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-                let title = name.isEmpty ? String(preview.prefix(120)) : String(name.prefix(160))
-                let project = (t["cwd"] as? String).map { URL(fileURLWithPath:$0).lastPathComponent } ?? ""
-                let date = Date(timeIntervalSince1970:(t["updatedAt"] as? NSNumber)?.doubleValue ?? 0)
-                result.append(.init(id:id,title:title.isEmpty ? "无标题对话" : title,project:project,updated:date,
-                                    automation:t["threadSource"] as? String == "automation",owner:identity,home:home,archived:archived))
+                result.append(Self.parse(t,owner:identity,home:home,archived:archived))
             }
             cursor = next
         } while cursor.map({cursors.insert($0).inserted}) == true
         return result
+    }
+
+    private static func parse(_ t:[String:Any],owner:String,home:URL,archived:Bool) -> LocalConversation {
+        let id = t["id"] as? String ?? ""
+        let name = (t["name"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let preview = (t["preview"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let title = name.isEmpty ? String(preview.prefix(120)) : String(name.prefix(160))
+        let project = (t["cwd"] as? String).map { URL(fileURLWithPath:$0).lastPathComponent } ?? ""
+        let date = Date(timeIntervalSince1970:(t["updatedAt"] as? NSNumber)?.doubleValue ?? 0)
+        return .init(id:id,title:title.isEmpty ? "无标题对话" : title,project:project,updated:date,
+                    automation:t["threadSource"] as? String == "automation",owner:owner,home:home,archived:archived)
     }
 
     public static func messages(in turns:[[String:Any]]) -> [LocalMessage] {
@@ -87,16 +92,34 @@ public struct LocalConversations: Sendable {
         return messages
     }
 
-    public func page(_ thread:LocalConversation, cursor:String? = nil) throws -> ([LocalMessage],String?) {
-        // Revalidate visibility before reading, even if the window was open across a login change.
+    public func visible(_ thread:LocalConversation) throws -> LocalConversation? {
         guard thread.owner == identity, thread.home == home,
-              try listPage(archived:thread.archived,id:thread.id).0.contains(where:{$0["id"] as? String == thread.id})
-        else { throw MeterError.signedOut }
+              let item = try listPage(archived:thread.archived,id:thread.id).0.first(where:{$0["id"] as? String == thread.id})
+        else { return nil }
+        return Self.parse(item,owner:identity,home:home,archived:thread.archived)
+    }
+
+    public func rename(_ thread:LocalConversation,to name:String) throws {
+        guard !name.isEmpty, name.count <= 160,
+              let current = try visible(thread), current.title == thread.title, current.updated == thread.updated
+        else { throw MeterError.offline }
+        try Task.checkCancellation()
+        try CodexProbeService().setThreadName(home:home,identity:identity,id:thread.id,name:name)
+        guard try visible(thread)?.title == name else { throw MeterError.offline }
+    }
+
+    public func page(_ thread:LocalConversation, cursor:String? = nil) throws -> ([LocalMessage],String?) {
+        let page = try recent(thread,cursor:cursor)
+        return (page.messages,page.cursor)
+    }
+
+    public func recent(_ thread:LocalConversation, cursor:String? = nil) throws -> (messages:[LocalMessage],cursor:String?,lastChat:Date?) {
+        guard try visible(thread) != nil else { throw MeterError.signedOut }
         try Task.checkCancellation()
         var params:[String:Any] = ["threadId":thread.id,"limit":12,"itemsView":"summary","deferImages":true,"sortDirection":"desc"]
         if let cursor { params["cursor"] = cursor }
         let reply = try CodexProbeService().historyRequest(home:home,identity:identity,method:"thread/turns/list",parameters:params)
         guard let rows = reply["data"] as? [[String:Any]] else { throw MeterError.offline }
-        return (Self.messages(in:rows.reversed()), reply["nextCursor"] as? String)
+        return (Self.messages(in:rows.reversed()), reply["nextCursor"] as? String, TitleSchedule.lastChat(rows))
     }
 }

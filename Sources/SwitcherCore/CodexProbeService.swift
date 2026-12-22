@@ -76,6 +76,12 @@ public final class CodexProbeService {
         return result
     }
 
+    func setThreadName(home:URL,identity:String,id:String,name:String) throws {
+        guard try loginIdentity(home:home) == identity else { throw MeterError.signedOut }
+        let responses = try request(home:home,quota:false,timeout:20,history:("thread/name/set",["threadId":id,"name":name]))
+        guard try Self.maskedAccount(responses.0).identity == identity, responses.1?["result"] != nil else { throw MeterError.offline }
+    }
+
     private func request(home:URL, quota:Bool, timeout:TimeInterval, history:(String,[String:Any])? = nil) throws -> ([String:Any], [String:Any]?) {
         guard let binaryURL = binaryURL ?? CodexBinaryLocator.locate() else {
             throw MeterError.missing

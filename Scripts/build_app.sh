@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
-BUILD_DIR="${PROJECT_DIR}/.build-app"
+BUILD_DIR="${METER_BUILD_DIR:-${PROJECT_DIR}/.build-app}"
 DIST_DIR="${PROJECT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/Codex 额度.app"
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codex-account-switcher.XXXXXX")"
@@ -30,6 +30,7 @@ mkdir -p "${STAGED_APP}/Contents/MacOS"
 mkdir -p "${STAGED_APP}/Contents/Resources"
 cp "${BIN_DIR}/CodexAccountSwitcher" "${STAGED_APP}/Contents/MacOS/"
 cp "${PROJECT_DIR}/Resources/Info.plist" "${STAGED_APP}/Contents/Info.plist"
+cp "${PROJECT_DIR}/Resources/title_model.py" "${STAGED_APP}/Contents/Resources/"
 cp "${PROJECT_DIR}/LICENSE" "${STAGED_APP}/Contents/Resources/"
 chmod 755 "${STAGED_APP}/Contents/MacOS/CodexAccountSwitcher"
 

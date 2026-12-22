@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
     static func main() {
         umask(0o077)
+        signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -68,14 +69,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
     private func update() {
         guard let b = item.button else { return }
-        let symbol = model.unread != nil ? "bell.badge.fill" : "terminal"
-        b.image = NSImage(systemSymbolName:symbol,accessibilityDescription:"Codex 额度")?
-            .withSymbolConfiguration(.init(pointSize:12,weight:.medium))
+        let palette:[NSColor] = [.systemBlue,.systemTeal,.systemPurple,.systemIndigo,.systemPink]
+        let gauges = model.slots.prefix(4).enumerated().map { i,slot -> MenuRings.Gauge in
+            let w = slot.reading?.quota.tightest
+            let valid = slot.current(model.now) && w != nil
+            let text = valid ? String(w!.percent.dropLast()) : (slot.error != nil || slot.issue != nil ? "!" : "–")
+            let fraction = valid ? (w!.remainingPercent / 100) : 0
+            return .init(label:text,fraction:fraction,color:fraction <= 0.2 ? .systemOrange : palette[i],active:model.active == i)
+        }
+        b.title = ""
+        b.imagePosition = .imageOnly
+        b.image = MenuRings.image(gauges,unread:model.unread != nil,extra:model.slots.count-gauges.count)
         let labels = model.slots.enumerated().map { i,slot in
             (model.active == i ? "•" : "") + slot.name + " " + slot.badge(model.now)
         }
-        b.title = " " + labels.joined(separator:"   ")
-        let info = model.slots.map { slot -> String in
+        let info = model.slots.enumerated().map { i,slot -> String in
             guard let q = slot.reading?.quota else { return slot.name + " · " + (slot.error?.label ?? "待登录") }
             let windows = q.windows.map { w in
                 var line = w.name + "剩 " + w.percent + (w.resetsAt.map { " · " + Beijing.time($0,day:true) + " 重置" } ?? "")
@@ -84,9 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 }
                 return line
             }.joined(separator:"，")
-            return slot.name + "  " + (slot.current(model.now) ? "" : "上次数据  ") + windows
+            let title = slot.name + " " + model.runningLabel(i) + (model.note(i).map { " · " + $0 } ?? "")
+            return title + "  " + (slot.current(model.now) ? "" : "上次数据  ") + windows
         }.joined(separator:"\n")
-        b.toolTip = "左键查看额度 · 右键切换账号 · 圆点表示上次使用\n" + info
+        b.toolTip = "左键查看额度 · 右键切换账号 · 数字为剩余百分比 · 下划线标记最近使用\n" + info
         b.setAccessibilityLabel("Codex 额度 " + labels.joined(separator:"，"))
     }
     private func show() {

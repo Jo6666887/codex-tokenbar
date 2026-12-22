@@ -36,7 +36,19 @@ final class DesktopSwitcher {
     private var running: [NSRunningApplication] {
         NSRunningApplication.runningApplications(withBundleIdentifier:bundle).filter { !$0.isTerminated }
     }
+    func profiles() -> [DesktopProfile] {
+        running.compactMap { profile($0) }
+    }
+    var onRunningChange: (() -> Void)?
+    private var lifecycle:[NSObjectProtocol] = []
     func observe() {
+        for event in [NSWorkspace.didLaunchApplicationNotification,NSWorkspace.didTerminateApplicationNotification] {
+            lifecycle.append(NSWorkspace.shared.notificationCenter.addObserver(forName:event,object:nil,queue:.main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.openai.codex" else { return }
+                Task { @MainActor in self?.onRunningChange?() }
+            })
+        }
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main
         ) { [weak self] note in
@@ -61,7 +73,7 @@ final class DesktopSwitcher {
         if let app = matches.first {
             if app.isHidden { app.unhide() }
             NSApp.yieldActivation(to:app)
-            guard app.isActive || app.activate(options:[.activateAllWindows]) else { throw Failure.launch }
+            guard app.isActive || app.activate(options:[]) else { throw Failure.launch }
             return
         }
         guard !instances.contains(where:{profile($0) == nil}) else { throw Failure.unidentified }

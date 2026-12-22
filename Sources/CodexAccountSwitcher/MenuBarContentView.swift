@@ -5,19 +5,47 @@ import SwitcherCore
 struct MenuBarContentView: View {
     @ObservedObject var manager: AccountManager
     private var checking: Bool { manager.slots.contains { $0.checking } }
+    @State private var editor: Reading?
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+    private var columns:Int { min(4,manager.slots.count) }
+    private var width:CGFloat { 18 + CGFloat(columns) * 180 }
     var body: some View {
-        VStack(alignment:.leading, spacing:13) {
+        VStack(alignment:.leading, spacing:10) {
             HStack(spacing:8) {
                 Image(systemName:"terminal.fill").font(.title3).foregroundStyle(.secondary)
-                Text("Codex 重置倒计时").font(.system(size:16,weight:.semibold))
+                Text("Codex 重置倒计时").font(.system(size:15,weight:.semibold))
                 Spacer()
                 Text(checking ? "更新中" : "下次查询 " + Beijing.time(manager.nextPoll))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 Button { manager.refresh() } label: { Image(systemName:"arrow.clockwise").frame(width:22,height:22) }
-                    .buttonStyle(.borderless).disabled(checking).help("刷新两个账号的额度")
+                    .buttonStyle(.borderless).disabled(checking).help("刷新所有账号的额度")
+                Divider().frame(height:14)
+                Button { manager.addAccount() } label: {
+                    Label("新建账号",systemImage:"plus.circle").font(.callout.weight(.medium))
+                }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    .disabled(!manager.canAdd).help("用 Chrome 登录另一个账号")
             }
-            ForEach(manager.slots.indices,id:\.self) { i in
-                meter(i)
+            if manager.slots.count <= columns {
+                cards
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) { cards.padding(.bottom,6) }
+                        .onAppear { proxy.scrollTo(manager.loginIndex ?? manager.active ?? 0) }
+                        .onChange(of:manager.loginIndex ?? manager.active) { _, index in
+                            if let index { proxy.scrollTo(index) }
+                        }
+                }
+            }
+            if let account = editor {
+                HStack {
+                    Text(account.alias).foregroundStyle(.secondary)
+                    TextField("账号备注，留空可恢复邮箱显示",text:$draft)
+                        .focused($editing).onSubmit { saveNote(account) }
+                        .onAppear { editing = true }
+                    Button("取消") { editor = nil }
+                    Button("保存") { saveNote(account) }.buttonStyle(.borderedProminent)
+                }.controlSize(.small)
             }
             if let text = manager.status {
                 HStack(alignment:.top) {
@@ -78,12 +106,18 @@ struct MenuBarContentView: View {
             HStack(spacing:12) {
                 Button { manager.showHistory?() } label: {
                     Label("本地对话",systemImage:"text.bubble").fontWeight(.medium)
-                }.buttonStyle(.plain).help("切换查看两个账号的本地对话和归档")
+                }.buttonStyle(.plain).help("切换查看所有账号的本地对话和归档")
                 Spacer()
-                Label("右键菜单栏切号",systemImage:"computermouse")
-                    .font(.caption).foregroundStyle(.secondary)
+                Button { manager.runTitles(manual:true) } label: {
+                    Label(manager.titleBusy ? "整理中…" : "立即整理标题",systemImage:"sparkles")
+                }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    .disabled(manager.titleBusy || manager.titlePreviewBusy)
+                    .help("用本机模型重新检查所有账号今日及漏检的对话，必要时直接更新 Codex 侧栏标题")
+
                 Spacer()
                 Menu("设置") {
+                    Toggle("每天 23:00 整理会话标题（北京时间）",isOn:$manager.dailyTitles)
+                    Divider()
                     Button("打开 CC Switch") {
                         NSWorkspace.shared.openApplication(at:URL(fileURLWithPath:"/Applications/CC Switch.app"),configuration:.init())
                     }
@@ -98,7 +132,15 @@ struct MenuBarContentView: View {
                     Button("退出 Codex 额度") { NSApp.terminate(nil) }
                 }.menuStyle(.borderlessButton).fixedSize()
             }.font(.callout)
-        }.padding(16).frame(width:382).fixedSize(horizontal:false,vertical:true)
+            if !manager.titleReport.isEmpty {
+                HStack(spacing:5) {
+                    if manager.titleBusy { ProgressView().controlSize(.mini) }
+                    Text(manager.titleReport).lineLimit(2)
+                    Spacer()
+                    Text(manager.dailyTitles ? "每天 23:00" : "自动整理已关")
+                }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }.padding(14).frame(width:width).fixedSize(horizontal:false,vertical:true)
     }
     private var feedStatus: String {
         guard let t = manager.newsDate else { return manager.checkingNews ? "正在同步" : "连接中断" }
@@ -106,133 +148,128 @@ struct MenuBarContentView: View {
         let label = stale ? "消息上次同步 " : (manager.newsPartial ? "消息部分更新 " : "消息更新 ")
         return label + Beijing.time(t,day:stale)
     }
+    private func saveNote(_ account:Reading) {
+        manager.setNote(draft,identity:account.identity)
+        editor = nil
+    }
+
+    private var cards:some View {
+        HStack(spacing:10) {
+            ForEach(manager.slots.indices,id:\.self) { i in
+                meter(i).id(i)
+            }
+        }
+    }
+
     @ViewBuilder private func meter(_ i:Int) -> some View {
         let slot = manager.slots[i]
-        let current = manager.active == i
-        let color: Color = i == 0 ? .accentColor : .teal
+        let current = manager.active == i && manager.runningCount(i) > 0
+        let color:Color = [.blue, .teal, .purple, .indigo, .pink][i % 5]
         let ready = slot.current(manager.now)
-        let name = slot.reading?.alias ?? (i == 0 ? "当前账号" : "第二个账号")
-        VStack(alignment:.leading,spacing:10) {
-            HStack(spacing:7) {
+        let reading = slot.reading
+        let q = reading?.quota
+        let window = q?.tightest
+        let name = manager.note(i) ?? reading?.alias ?? "待登录"
+        let shape = RoundedRectangle(cornerRadius:14,style:.continuous)
+        VStack(spacing:6) {
+            HStack(spacing:5) {
                 Text(slot.name).font(.system(size:12,weight:.bold,design:.rounded))
-                    .frame(width:22,height:22).background(current ? color : color.opacity(0.13),in:RoundedRectangle(cornerRadius:6)).foregroundStyle(current ? Color.white : color)
-                Text(verbatim:name).fontWeight(.semibold).lineLimit(1)
-                if let plan = slot.reading?.quota.planType { Text(Subscription.name(plan)).font(.callout.weight(.semibold)).foregroundStyle(color).fixedSize() }
-                Spacer(minLength:3)
-                if manager.switching == i {
-                    ProgressView().controlSize(.small)
-                    Text("正在切换").font(.caption).foregroundStyle(.secondary)
-                } else if slot.reading != nil && slot.issue == nil && slot.error != .signedOut {
+                    .frame(width:20,height:20).foregroundStyle(current ? Color.white : color)
+                    .background(current ? color : color.opacity(0.12),in:RoundedRectangle(cornerRadius:6))
+                Text(verbatim:name).font(.system(size:13,weight:.semibold)).lineLimit(1)
+                    .help(name + "  " + (reading?.alias ?? ""))
+                Spacer(minLength:0)
+                if let reading {
                     Button {
-                        manager.switchAccount(i)
+                        draft = manager.note(i) ?? ""
+                        editor = reading
+                        editing = true
                     } label: {
-                        Label(current ? "回到窗口" : "切到 " + slot.name + " 号",
-                              systemImage:current ? "arrow.up.forward.app" : "arrow.left.arrow.right")
-                            .font(.system(size:12,weight:.medium)).fixedSize()
-                            .padding(.horizontal,9).frame(height:24)
-                            .foregroundStyle(current ? color : Color.white)
-                            .background(current ? color.opacity(0.10) : (i == 0 ? Color.accentColor : Color(red:0,green:0.47,blue:0.48)),
-                                        in:RoundedRectangle(cornerRadius:7))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .disabled(manager.switching != nil || manager.loginIndex != nil)
-                        .help("打开这个账号的独立窗口和本地对话，保留另一边的任务。")
-                } else if slot.checking { ProgressView().controlSize(.mini) }
-            }
-            .help(slot.reading.map { "上次查询 " + Beijing.time($0.quota.checkedAt,day:true) } ?? "待登录")
-            if let q = slot.reading?.quota {
-                ForEach(Array(q.windows.enumerated()),id:\.offset) { j,w in
-                    if j != 0 { Divider() }
-                    let tint:Color = !ready ? .secondary : (w.remainingPercent <= 20 ? .orange : color)
-                    HStack(alignment:.center,spacing:8) {
-                        VStack(alignment:.leading,spacing:4) {
-                            if let d = w.resetsAt {
-                                if d > manager.now {
-                                    HStack(alignment:.firstTextBaseline,spacing:4) {
-                                        if d.timeIntervalSince(manager.now) < 60 {
-                                            Text("不到 1 分钟").font(.title3.bold())
-                                        } else {
-                                            let parts = QuotaTimeFormatter.parts(until:d,from:manager.now)
-                                            ForEach(Array(parts.enumerated()),id:\.offset) { idx,part in
-                                                Text("\(part.value)")
-                                                    .font(.system(size:idx == 0 ? 33 : 25,weight:.semibold,design:.rounded))
-                                                    .monospacedDigit()
-                                                    .contentTransition(.numericText())
-                                                Text(part.unit).font(.system(size:14,weight:.medium))
-                                                    .padding(.trailing,idx == 0 ? 3 : 0)
-                                            }
-                                        }
-                                        Text("后重置").font(.system(size:13)).foregroundStyle(.secondary)
-                                    }.lineLimit(1).minimumScaleFactor(0.85)
-                                } else {
-                                    Text("等待重置确认").font(.headline)
-                                }
-                                Text(QuotaTimeFormatter.localStamp(d)).font(.callout).foregroundStyle(.secondary)
-                                    .monospacedDigit().fixedSize()
-                            } else {
-                                Text("未公布重置时间").font(.headline)
-                            }
-                        }.foregroundStyle(ready ? Color.primary : Color.secondary)
-                        Spacer(minLength:0)
-                        VStack(alignment:.trailing,spacing:7) {
-                            HStack(alignment:.firstTextBaseline,spacing:4) {
-                                Text(w.durationMinutes == 10080 ? "周剩余" : w.name + "剩余")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(w.percent).font(.system(size:17,weight:.semibold,design:.rounded)).foregroundStyle(tint)
-                            }.fixedSize()
-                            GeometryReader { proxy in
-                                ZStack(alignment:.leading) {
-                                    Capsule().fill(Color.secondary.opacity(0.16))
-                                    Capsule().fill(tint).frame(width:proxy.size.width * w.remainingPercent / 100)
-                                }
-                            }.frame(width:88,height:5)
-                        }
-                    }
-                    if ready, let pace = w.weeklyLabel(checkedAt:q.checkedAt, now:manager.now) {
-                        HStack(spacing:5) {
-                            Image(systemName:pace.warning ? "hourglass" : "chart.line.uptrend.xyaxis")
-                            Text(pace.message).fontWeight(.medium)
-                            Spacer(minLength:3)
-                            Text(pace.detail).foregroundStyle(.secondary)
-                        }
-                        .font(.callout).monospacedDigit().lineLimit(1).minimumScaleFactor(0.83)
-                        .foregroundStyle(pace.warning ? Color.orange : color)
-                        .help(pace.hint)
-                    }
+                        Image(systemName:"pencil").frame(width:20,height:20).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(.secondary).help("编辑 " + slot.name + " 号备注")
                 }
+            }
+            HStack(spacing:4) {
+                Text(q?.planType.map(Subscription.name) ?? "Codex")
+                Circle().fill(manager.runningCount(i) > 0 ? Color.green : Color.secondary.opacity(0.4)).frame(width:6,height:6)
+                Text(manager.runningLabel(i)).foregroundStyle(current ? color : .secondary)
+            }.font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            if let window, let q {
+                ring(window,color:color,ready:ready)
+                    .help("上次查询 " + Beijing.time(q.checkedAt,day:true))
+                VStack(spacing:2) {
+                    if let reset = window.resetsAt {
+                        Text(reset > manager.now ? QuotaTimeFormatter.countdown(until:reset,from:manager.now) + " 后重置" : "等待重置确认")
+                            .font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        Text(QuotaTimeFormatter.localStamp(reset)).font(.caption).foregroundStyle(.secondary)
+                    } else { Text("未公布重置时间").font(.callout) }
+                }.frame(height:34).monospacedDigit()
+                Group {
+                    if let error = slot.error { Text(error.label).foregroundStyle(.orange) }
+                    else if !ready { Text("上次数据 · 待更新").foregroundStyle(.secondary) }
+                    else if let other = q.windows.first(where:{ $0 != window }) {
+                        Text(other.name + "剩余 " + other.percent)
+                            .help(other.resetsAt.map { "重置 " + QuotaTimeFormatter.localStamp($0) } ?? "未公布重置时间")
+                    } else if let pace = window.weeklyLabel(checkedAt:q.checkedAt,now:manager.now) {
+                        Text(pace.message).foregroundStyle(pace.warning ? Color.orange : color)
+                            .help(pace.detail + "\n" + pace.hint)
+                    } else { Text("已用 " + String(Int(window.usedPercent)) + "%").foregroundStyle(.secondary) }
+                }.font(.caption).lineLimit(1).minimumScaleFactor(0.8).frame(height:15)
                 if let count = q.resetCount, count > 0 {
-                    HStack {
-                        Text("可用重置 \(count) 次")
-                        Spacer()
-                        if let exp = q.nextExpiry {
-                            Text("最早 \(Beijing.time(exp,day:true)) 到期")
-                        }
-                    }.font(.callout).foregroundStyle(.secondary)
+                    Text("可用重置 \(count) 次").font(.caption).foregroundStyle(.secondary)
+                        .help(q.nextExpiry.map { "最早到期 " + Beijing.time($0,day:true) } ?? "可用重置")
                 }
+            } else {
+                VStack(spacing:10) {
+                    Image(systemName:"person.crop.circle.badge.plus").font(.system(size:34)).foregroundStyle(color)
+                    Text(slot.error?.label ?? (slot.checking ? "查询中…" : "用 Chrome 独立登录"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }.frame(height:155)
             }
+            Spacer(minLength:0)
+            if let issue = slot.issue { Text(issue).font(.caption).foregroundStyle(.orange) }
+            actions(i,color:color)
+        }.padding(12).frame(width:170,height:manager.slots.contains { ($0.reading?.quota.resetCount ?? 0) > 0 || $0.issue != nil } ? 290 : 266)
+            .background(color.opacity(current ? 0.085 : 0.038),in:shape)
+            .overlay(shape.strokeBorder(color.opacity(current ? 0.6 : 0.16),lineWidth:current ? 1.4 : 1))
+    }
+
+    private func ring(_ window:RateWindow,color:Color,ready:Bool) -> some View {
+        let tint:Color = ready ? (window.remainingPercent <= 20 ? .orange : color) : .secondary
+        return ZStack {
+            Circle().stroke(Color.secondary.opacity(0.14),lineWidth:7)
+            Circle().trim(from:0,to:window.remainingPercent / 100)
+                .stroke(tint,style:StrokeStyle(lineWidth:7,lineCap:.round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing:1) {
+                Text(window.percent).font(.system(size:24,weight:.semibold,design:.rounded))
+                    .monospacedDigit().foregroundStyle(ready && window.remainingPercent > 20 ? Color.primary : tint)
+                Text(window.name + "剩余").font(.system(size:10)).foregroundStyle(.secondary)
+            }
+        }.frame(width:86,height:86).padding(5).accessibilityElement(children:.combine)
+    }
+
+    @ViewBuilder private func actions(_ i:Int,color:Color) -> some View {
+        let slot = manager.slots[i]
+        let pending = manager.hasPending(i)
+        let current = manager.runningCount(i) > 0
+        let busy = manager.loginIndex != nil || manager.switching != nil
+        Group {
             if manager.loginIndex == i {
-                HStack {
-                    Text("等待 Chrome 登录…")
-                    Spacer()
-                    if !manager.hasPending(i) { Button("取消") { manager.cancel() } }
-                }.font(.callout)
-            } else if manager.hasPending(i) || slot.issue != nil || slot.error == .signedOut || (slot.reading == nil && !slot.checking && slot.error == nil) {
-                HStack {
-                    Text(slot.issue ?? (slot.error == .signedOut ? "请重新授权此账号" : "用 Chrome 独立登录"))
-                        .foregroundStyle(.secondary).font(.callout)
-                    Spacer()
-                    let retry = manager.hasPending(i)
-                    Button(retry ? "重试核对" : (i == 1 && slot.reading == nil ? "登录第二个账号" : "重新登录")) {
-                        if retry { manager.validate(i) } else { manager.beginLogin(i) }
-                    }.buttonStyle(.borderedProminent).controlSize(.small).disabled(manager.loginIndex != nil)
-                }
-            } else if let error = slot.error {
-                Text(error.label).font(.caption).foregroundStyle(.orange)
-            } else if slot.reading != nil && !ready {
-                Text("等待官方更新，上次数据仅供参考").font(.caption).foregroundStyle(.orange)
+                if pending { Text("正在核对…") }
+                else { Button("取消登录") { manager.cancel() } }
+            } else if pending || slot.issue != nil || slot.error == .signedOut || slot.reading == nil {
+                Button(pending ? "重试核对" : (slot.reading == nil ? "登录" : "重新登录")) {
+                    if pending { manager.validate(i) } else { manager.beginLogin(i) }
+                }.disabled(busy || slot.checking || (!pending && manager.slots.indices.contains(where:manager.hasPending)))
+            } else {
+                Button { manager.switchAccount(i) } label: {
+                    Label(manager.switching == i ? "正在切换" : (current ? "回到窗口" : "打开 " + slot.name + " 号"),
+                          systemImage:current ? "arrow.up.forward.app" : "arrow.left.arrow.right")
+                        .frame(maxWidth:.infinity,minHeight:26).contentShape(Rectangle())
+                }.disabled(busy)
             }
-        }.padding(.horizontal,14).padding(.vertical,12)
-            .background(color.opacity(0.055), in:RoundedRectangle(cornerRadius:12))
-            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(color.opacity(0.14)))
+        }.font(.callout.weight(.medium)).buttonStyle(.plain).foregroundStyle(color)
+            .frame(maxWidth:.infinity,minHeight:26).background(color.opacity(0.11),in:RoundedRectangle(cornerRadius:7))
     }
 }

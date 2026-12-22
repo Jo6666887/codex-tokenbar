@@ -26,7 +26,8 @@ struct QuotaTests {
         t.testDesktopProcess()
         t.testPlans()
         t.testVisibleMessages()
-        print("PASS: 17 test groups")
+        t.testDailyTitles()
+        print("PASS: 18 test groups")
         if CommandLine.arguments.contains("--profiles") {
             let fm = FileManager.default
             let first = fm.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
@@ -72,20 +73,42 @@ struct QuotaTests {
         equal(visible.map{$0.text},["hello","reply"])
         equal(visible.map{$0.fromUser},[true,false])
     }
+    func testDailyTitles() {
+        let date = ISO8601DateFormatter()
+        let now = date.date(from:"2026-12-22T15:00:00Z")!
+        equal(TitleSchedule.due(at:now),now)
+        equal(TitleSchedule.due(at:now.addingTimeInterval(-1)),now.addingTimeInterval(-86400))
+        equal(TitleSchedule.due(at:now.addingTimeInterval(36000)),now)
+        let previous = now.addingTimeInterval(-86400)
+        equal(TitleSchedule.since(at:now,previous:previous,manual:true),previous)
+        equal(TitleSchedule.since(at:now,previous:now,manual:true),now.addingTimeInterval(-82800))
+        equal(TitleSchedule.since(at:now,previous:previous,manual:false),previous)
+        equal(TitleSchedule.lastChat([["startedAt":42,"items":[["type":"userMessage"]]],["completedAt":44,"items":[["type":"agentMessage"]]],["startedAt":50,"items":[["type":"commandExecution"]]]]),Date(timeIntervalSince1970:44))
+        equal(TitleSchedule.lastChat([]),nil)
+    }
     func testProfileRouting() {
         equal(DesktopProfile.target(slot:0,mainSlot:0,hasIndependent:false),.main)
         equal(DesktopProfile.target(slot:1,mainSlot:0,hasIndependent:true),.independentB)
         equal(DesktopProfile.target(slot:1,mainSlot:1,hasIndependent:true),.main)
         equal(DesktopProfile.target(slot:0,mainSlot:1,hasIndependent:true),.independentA)
         equal(DesktopProfile.target(slot:0,mainSlot:nil,hasIndependent:false),nil)
-        equal(DesktopProfile.target(slot:4,mainSlot:0,hasIndependent:true),nil)
+        equal(DesktopProfile.target(slot:26,mainSlot:0,hasIndependent:true),nil)
     }
     func testDesktopProcess() {
         let root = URL(fileURLWithPath:"/tmp/Library/Application Support/CodexMeter")
         let exe = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
         equal(DesktopProfile.identify(arguments:exe,root:root),.main)
         equal(DesktopProfile.identify(arguments:"",root:root),nil)
-        for profile in [DesktopProfile.independentA,.independentB] {
+        equal(DesktopProfile.homeName(0),"A")
+        equal(DesktopProfile.homeName(1),"default")
+        equal(DesktopProfile.homeName(2),"C")
+        equal(DesktopProfile.independentB.rawValue,"independentB")
+        equal(DesktopProfile(rawValue:"independentAA"),nil)
+        for i in DesktopProfile.names.indices {
+            let profile = DesktopProfile.independent(i)
+            equal(DesktopProfile(rawValue:profile.rawValue),profile)
+            equal(DesktopProfile.target(slot:i,mainSlot:nil,hasIndependent:true),profile)
+            equal(DesktopProfile.target(slot:i,mainSlot:i,hasIndependent:false),.main)
             let args = exe + " --user-data-dir=" + profile.dataPath(root:root)!.path
             equal(DesktopProfile.identify(arguments:args,root:root),profile)
             equal(DesktopProfile.identify(arguments:args+" --flag",root:root),profile)
