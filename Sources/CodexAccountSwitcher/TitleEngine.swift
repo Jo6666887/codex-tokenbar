@@ -67,25 +67,41 @@ final class TitleEngine {
     }
     func generate(_ row:LocalConversation,store:TitleStore) throws -> TitleRecord {
         let old = store.load(row)
-        let messages = try store.reader.page(row).0
+        let page = try store.reader.recent(row)
         try Task.checkCancellation()
-        let name = try propose(row,messages:messages,review:false)
-        guard !name.isEmpty else { throw MeterError.offline }
+        let name = try propose(row,reader:store.reader,page:page,review:false)
+        guard !name.isEmpty else { return old ?? TitleRecord(updated:row.updated,suggestion:"") }
         let record = TitleRecord(updated:row.updated,suggestion:name,original:old?.original,written:old?.written)
         try store.save(record,row)
         return record
     }
 
-    func propose(_ row:LocalConversation,messages:[LocalMessage],review:Bool) throws -> String {
-        let turns = messages.filter(\.fromUser).suffix(10).map {
-            String(($0.text.components(separatedBy:"# My request:").last ?? "").prefix(800))
+    func propose(_ row:LocalConversation,reader:LocalConversations,page:(messages:[LocalMessage],cursor:String?,lastChat:Date?),review:Bool) throws -> String {
+        var current = page
+        var seen = Set<String>()
+        var turns = [String]()
+        while true {
+            let requests = current.messages.filter(\.fromUser).map {
+                String(($0.text.components(separatedBy:"# My request:").last ?? "").prefix(800))
+            }
+            turns.insert(contentsOf:requests,at:0)
+            guard let cursor = current.cursor else { break }
+            guard seen.count < 40, seen.insert(cursor).inserted else { return "" }
+            try Task.checkCancellation()
+            current = try reader.recent(row,cursor:cursor)
         }
         var name = ""
         if !turns.isEmpty {
+            name = try ask(["review":review,"title":row.title,"turns":turns])
+        }
+        try Task.checkCancellation()
+        return name
+    }
+
+    private func ask(_ request:[String:Any]) throws -> String {
             if process.processIdentifier == 0 { try start() }
             guard process.isRunning else { throw MeterError.offline }
-            let reply = messages.last(where:{ !$0.fromUser })?.text ?? ""
-            var data = try JSONSerialization.data(withJSONObject:["review":review,"title":row.title,"turns":turns,"reply":String(reply.prefix(300))])
+            var data = try JSONSerialization.data(withJSONObject:request)
             data.append(10)
             try input.fileHandleForWriting.write(contentsOf:data)
             let handle = output.fileHandleForReading
@@ -98,9 +114,27 @@ final class TitleEngine {
                 guard !chunk.isEmpty, response.count < 4096 else { throw MeterError.offline }
                 response.append(chunk)
             }
-            name = try JSONDecoder().decode(String.self,from:response)
-        }
+            return try JSONDecoder().decode(String.self,from:response)
+    }
+
+    func related(_ term:String,names:[String]) throws -> [String] {
         try Task.checkCancellation()
-        return name
+        let reply = try ask(["search":String(term.prefix(96)),"names":names])
+        return reply.split(separator:"|").map(String.init)
+    }
+
+    func pending(_ row:LocalConversation,reader:LocalConversations) throws -> Bool {
+        let cache = "pending.v2."+reader.identity+"."+row.id
+        let stamp = String(row.updated.timeIntervalSince1970)
+        if let value = UserDefaults.standard.string(forKey:cache),value.hasPrefix(stamp+"/") {
+            return value.hasSuffix("/yes")
+        }
+        let messages = try reader.page(row).0
+        guard let last = messages.last,!last.fromUser else { return false }
+        let decision = try ask(["reply":String(last.text.suffix(1200))])
+        guard decision != "未知" else { return false }
+        let flag = decision == "待处理"
+        UserDefaults.standard.set(stamp+(flag ? "/yes":"/no"),forKey:cache)
+        return flag
     }
 }

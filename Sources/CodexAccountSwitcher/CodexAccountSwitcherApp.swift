@@ -9,10 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let panel = NSPopover()
     private var model: AccountManager!
     private var history: NSWindow?
-    private func openHistory() {
+    private func openHistory(slot:Int? = nil) {
         panel.performClose(nil)
         if history == nil {
-            let view = HistoryView(manager:model,owner:model.active ?? 0)
+            let view = HistoryView(manager:model,owner:slot ?? model.active ?? 0)
             let window = NSWindow(contentRect:NSRect(x:0,y:0,width:920,height:630),
                                   styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
             window.isReleasedWhenClosed = false
@@ -66,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         manager.showPanel = { [weak self] in self?.show() }
         update()
         manager.start()
+        if let option = CommandLine.arguments.dropFirst().first,
+           let slot = ["--history-A","--history-B","--history-C"].firstIndex(of:option),
+           manager.slots.indices.contains(slot) { openHistory(slot:slot) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()

@@ -6,9 +6,12 @@ public struct LocalConversation: Identifiable, Sendable {
     public let project: String
     public let updated: Date
     public let automation: Bool
-    fileprivate let owner: String
-    fileprivate let home: URL
-    fileprivate let archived: Bool
+    let owner: String
+    let home: URL
+    let archived: Bool
+    public internal(set) var pin:Int? = nil
+    var origin:URL? = nil
+    public var historical:Bool { origin != nil && origin?.standardizedFileURL.path != home.standardizedFileURL.path }
 }
 
 public struct LocalMessage: Identifiable, Sendable {
@@ -93,6 +96,7 @@ public struct LocalConversations: Sendable {
     }
 
     public func visible(_ thread:LocalConversation) throws -> LocalConversation? {
+        if thread.historical { return try checked(thread) }
         guard thread.owner == identity, thread.home == home,
               let item = try listPage(archived:thread.archived,id:thread.id).0.first(where:{$0["id"] as? String == thread.id})
         else { return nil }
@@ -100,7 +104,7 @@ public struct LocalConversations: Sendable {
     }
 
     public func rename(_ thread:LocalConversation,to name:String) throws {
-        guard !name.isEmpty, name.count <= 160,
+        guard !thread.historical, !name.isEmpty, name.count <= 160,
               let current = try visible(thread), current.title == thread.title, current.updated == thread.updated
         else { throw MeterError.offline }
         try Task.checkCancellation()
@@ -109,11 +113,13 @@ public struct LocalConversations: Sendable {
     }
 
     public func page(_ thread:LocalConversation, cursor:String? = nil) throws -> ([LocalMessage],String?) {
+        if thread.origin != nil { return try localPage(thread,cursor) }
         let page = try recent(thread,cursor:cursor)
         return (page.messages,page.cursor)
     }
 
     public func recent(_ thread:LocalConversation, cursor:String? = nil) throws -> (messages:[LocalMessage],cursor:String?,lastChat:Date?) {
+        if thread.historical { let p = try localPage(thread,cursor); return (p.0,p.1,nil) }
         guard try visible(thread) != nil else { throw MeterError.signedOut }
         try Task.checkCancellation()
         var params:[String:Any] = ["threadId":thread.id,"limit":12,"itemsView":"summary","deferImages":true,"sortDirection":"desc"]

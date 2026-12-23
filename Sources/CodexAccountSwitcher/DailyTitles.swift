@@ -44,7 +44,7 @@ struct TitleBatch {
                         let same = prefs.string(forKey:stamp) == signature
                         if !manual && same { continue }
                         // A manual review still runs inference, but never churns an already reviewed title.
-                        let name = try engine.propose(row,messages:recent.messages,review:true)
+                        let name = try engine.propose(row,reader:reader,page:recent,review:true)
                         result.reviewed += 1
                         let previouslySynced = old?.written == row.title && old?.updated == row.updated
                         let edited = old?.written != nil && old?.written != row.title

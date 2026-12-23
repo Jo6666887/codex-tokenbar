@@ -6,10 +6,14 @@ struct HistoryView: View {
     @State var owner: Int
     @State private var archived = false
     @State private var query = ""
+    @State private var jump:HistoryHit?
     @State private var rows: [LocalConversation] = []
     @State private var selection: String?
     @State private var loading = true
     @State private var error: String?
+    @State private var pending = Set<String>()
+    @State private var loadedKey = ""
+    @State private var scanning = false
     @State private var revision = 0
 
     @State private var titles:[String:TitleRecord] = [:]
@@ -24,6 +28,14 @@ struct HistoryView: View {
         guard showTitles, let t = titles[row.id], t.updated == row.updated,
               !t.suggestion.isEmpty, t.suggestion != row.title else { return row.title }
         return t.suggestion
+    }
+    @Environment(\.colorScheme) private var scheme
+    private func titleColor(_ row: LocalConversation) -> Color {
+        guard let t = titles[row.id], !t.suggestion.isEmpty,
+              display(row) == t.suggestion,
+              row.title != t.suggestion || (t.written == row.title && t.original != row.title)
+        else { return .primary }
+        return scheme == .dark ? Color(red:0.73,green:0.70,blue:1) : Color(red:0.29,green:0.22,blue:0.72)
     }
     private func generate(_ values:[LocalConversation]) {
         guard let reader, let script = Bundle.main.url(forResource:"title_model",withExtension:"py") else { return }
@@ -78,6 +90,11 @@ struct HistoryView: View {
     private var key: String { "\(owner)-\(archived)-\(revision)-\(reader?.identity ?? "")-\(reader?.home.path ?? "")" }
     private var filtered: [LocalConversation] {
         let q = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard loadedKey == key else { return [] }
+        let rows = self.rows.sorted { a,b in
+            if a.pin != nil || b.pin != nil { return (a.pin ?? Int.max) < (b.pin ?? Int.max) }
+            return pending.contains(a.id) && !pending.contains(b.id)
+        }
         if q.isEmpty { return rows }
         return rows.filter { row in
             [row.title,row.project,titles[row.id]?.original ?? "",titles[row.id]?.suggestion ?? ""]
@@ -86,6 +103,9 @@ struct HistoryView: View {
     }
     private func reload() async {
         stop()
+        let snapshot = key
+        pending = []
+        scanning = false
         titles = [:]
         selection = nil
         rows = []
@@ -93,28 +113,69 @@ struct HistoryView: View {
         loading = true
         guard let reader else { error = "请先在菜单栏登录此账号"; loading = false; return }
         let archive = archived
-        let work = Task.detached(priority:.userInitiated) { try reader.list(archived:archive) }
+        let work = Task.detached(priority:.userInitiated) { try reader.panelRows(archived:archive) }
         let result = await withTaskCancellationHandler(operation:{ await work.result },onCancel:{ work.cancel() })
         guard !Task.isCancelled else { return }
         switch result {
         case .success(let values):
+            guard snapshot == key else { return }
+            loadedKey = snapshot
             rows = values
+            if let hit = jump,hit.slot == owner,hit.identity == reader.identity,hit.archive == archive {
+                selection = values.first(where:{$0.id == hit.row.id})?.id
+            }
+            jump = nil
             let store = TitleStore(reader:reader)
             for row in values { titles[row.id] = store.load(row) }
         case .failure(let e):
             error = e as? MeterError == .signedOut ? "登录已变化，请先核对账号" : "无法读取本地记录，请刷新"
         }
         loading = false
+        guard !archive,!rows.isEmpty,TitleEngine.available,
+              let script = Bundle.main.url(forResource:"title_model",withExtension:"py") else { return }
+        scanning = true
+        let engine = TitleEngine(script:script)
+        var failed = 0
+        for row in rows {
+            guard !Task.isCancelled, snapshot == key else { return }
+            let work = Task.detached(priority:.background) { try engine.pending(row,reader:reader) }
+            let answer = await withTaskCancellationHandler(operation:{ await work.result },onCancel:{ work.cancel() })
+            guard !Task.isCancelled, snapshot == key else { return }
+            switch answer {
+            case .success(true): pending.insert(row.id)
+            case .failure: failed += 1
+            default: break
+            }
+        }
+        scanning = false
+        if failed > 0 { error = "\(failed) 条未能判断待办" }
     }
     var body: some View {
         HSplitView {
             VStack(alignment:.leading,spacing:11) {
-                Picker("账号",selection:$owner) {
+                HStack {
+                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜全部账号的标题、项目或正文",text:$query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain)
+                    }
+                }.padding(7).background(.background,in:RoundedRectangle(cornerRadius:8))
+                if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    HistorySearch(manager:manager,term:query.trimmingCharacters(in:.whitespacesAndNewlines)) { hit in
+                        jump = hit
+                        editing = nil
+                        query = ""
+                        owner = hit.slot
+                        archived = hit.archive
+                        revision += 1
+                    }
+                } else {
+                Picker("账号",selection:Binding(get:{owner},set:{owner = $0; archived = false; jump = nil})) {
                     ForEach(manager.slots.indices,id:\.self) { i in
                         Text(manager.slots[i].name + " · " + (manager.note(i) ?? manager.slots[i].reading?.quota.planType.map(Subscription.name) ?? "未登录")).tag(i)
                     }
                 }.labelsHidden().pickerStyle(.menu)
-                TextField("搜索标题或项目",text:$query).textFieldStyle(.roundedBorder)
+
                 HStack {
                     Toggle("已归档",isOn:$archived).toggleStyle(.checkbox)
                     Spacer()
@@ -139,12 +200,17 @@ struct HistoryView: View {
                         .help(TitleEngine.available ? "使用本机模型生成建议，不自动写回 Codex" : "请先安装本机标题模型")
                     }
                 }.font(.callout)
+                if !archived && !TitleEngine.available { Text("本机模型不可用，暂未判断待办").font(.caption).foregroundStyle(.secondary) }
+                if scanning { Text("本机正在判断待处理任务…").font(.caption).foregroundStyle(.secondary) }
                 if !progress.isEmpty { Text(progress).font(.caption).foregroundStyle(.secondary) }
                 if let error { Text(error).foregroundStyle(.secondary) }
                 List(filtered,selection:$selection) { thread in
                     VStack(alignment:.leading,spacing:5) {
                         Text(verbatim:display(thread)).lineLimit(2).fontWeight(.medium).help(thread.title)
+                            .foregroundStyle(selection == thread.id ? Color.primary : titleColor(thread))
                         HStack(spacing:5) {
+                            if thread.pin != nil { Label("置顶",systemImage:"pin.fill").foregroundStyle(Color.accentColor).fixedSize() }
+                            if pending.contains(thread.id) { Label("待处理",systemImage:"clock.fill").foregroundStyle(.orange).fixedSize().help("本机模型判断需要你跟进，仅供参考") }
                             if thread.automation { Image(systemName:"clock.arrow.circlepath") }
                             Text(verbatim:thread.project).lineLimit(1)
                             Spacer()
@@ -152,6 +218,7 @@ struct HistoryView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }.padding(.vertical,5).tag(thread.id)
                 }.listStyle(.sidebar).scrollContentBackground(.hidden)
+            }
             }
             .padding(14).frame(minWidth:260,idealWidth:290,maxWidth:390)
             .background(.thinMaterial)
@@ -163,10 +230,13 @@ struct HistoryView: View {
                     Button("打开 \(manager.slots[owner].name) 号窗口") { manager.switchAccount(owner) }
                         .disabled(reader == nil || manager.switching != nil)
                         .help("切换到该账号的 ChatGPT 窗口，不发送消息")
-                }.padding(16)
+                }.padding(.horizontal,16).frame(height:58).fixedSize(horizontal:false,vertical:true)
                 Divider()
-                if let row = filtered.first(where:{$0.id == selection}), let reader {
-                    if let record = titles[row.id] {
+                if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    ContentUnavailableView("选择左侧搜索结果",systemImage:"magnifyingglass",description:Text("点击后切换到对应账号并打开对话"))
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                } else if let row = filtered.first(where:{$0.id == selection}), let reader {
+                    if !row.historical, let record = titles[row.id] {
                         HStack {
                             if let original = record.original, record.written == row.title, original != row.title {
                                 Text("原名 · " + original).lineLimit(1).help(original)
@@ -180,12 +250,13 @@ struct HistoryView: View {
                             }
                         }.disabled(processing || manager.titleBusy).font(.callout).padding(.horizontal,16).padding(.top,8)
                     }
-                    ConversationView(thread:row,reader:reader,title:display(row)).id(key + row.id)
+                    ConversationView(thread:row,reader:reader,title:display(row), titleColor:titleColor(row)).id(key + row.id)
                 } else {
                     ContentUnavailableView(loading ? "正在读取本机对话" : (filtered.isEmpty ? "没有匹配的对话" : "选择左侧对话"),
                         systemImage:"text.bubble",description:Text("仅显示该账号可见的 Codex 本地记录"))
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
-            }.frame(minWidth:440,maxWidth:.infinity,maxHeight:.infinity)
+            }.frame(minWidth:440,maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
         }
         .frame(minWidth:740,minHeight:460)
         .onDisappear { stop() }
@@ -204,7 +275,7 @@ struct HistoryView: View {
         }
         .onChange(of:manager.titleRevision) { _,_ in revision += 1 }
         .task(id:key) { await reload() }
-        .onChange(of:owner) { _,_ in query = "" }
+        .onChange(of:owner) { _,_ in query = ""; editing = nil }
     }
 }
 
@@ -212,6 +283,7 @@ private struct ConversationView: View {
     let thread:LocalConversation
     let reader:LocalConversations
     let title:String
+    let titleColor:Color
     @State private var lines = [LocalMessage]()
     @State private var loading = true
     @State private var cursor: String?
@@ -232,8 +304,8 @@ private struct ConversationView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment:.leading,spacing:18) {
-                Text(verbatim:title).font(.title3.bold()).textSelection(.enabled)
+            LazyVStack(alignment:.leading,spacing:24) {
+                Text(verbatim:title).font(.title3.bold()).foregroundStyle(titleColor).textSelection(.enabled)
                 if loading { ProgressView().controlSize(.small) }
                 else if failed {
                     Text("无法读取此对话，请核对登录后重试。").foregroundStyle(.secondary)
@@ -245,7 +317,7 @@ private struct ConversationView: View {
                     VStack(alignment:.leading,spacing:6) {
                         Text(line.fromUser ? "我" : "Codex").font(.callout.bold())
                             .foregroundStyle(line.fromUser ? Color.accentColor : Color.secondary)
-                        Text(verbatim:line.text).textSelection(.enabled).lineSpacing(4).fixedSize(horizontal:false,vertical:true)
+                        TranscriptBody(source:line.text)
                     }
                     .padding(line.fromUser ? 12 : 0)
                     .frame(maxWidth:.infinity,alignment:.leading)
