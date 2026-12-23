@@ -6,9 +6,9 @@ SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
 BUILD_DIR="${METER_BUILD_DIR:-${PROJECT_DIR}/.build-app}"
 DIST_DIR="${PROJECT_DIR}/dist"
-APP_BUNDLE="${DIST_DIR}/Codex 额度.app"
+APP_BUNDLE="${DIST_DIR}/AI 管理面板.app"
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codex-account-switcher.XXXXXX")"
-STAGED_APP="${STAGING_DIR}/Codex 额度.app"
+STAGED_APP="${STAGING_DIR}/AI 管理面板.app"
 
 cleanup() {
     rm -rf "${STAGING_DIR}"

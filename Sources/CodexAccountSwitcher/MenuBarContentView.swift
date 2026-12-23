@@ -9,12 +9,12 @@ struct MenuBarContentView: View {
     @State private var draft = ""
     @FocusState private var editing: Bool
     private var columns:Int { min(4,manager.slots.count) }
-    private var width:CGFloat { 18 + CGFloat(columns) * 180 }
+    private var width:CGFloat { max(378,18 + CGFloat(columns) * 180) }
     var body: some View {
         VStack(alignment:.leading, spacing:10) {
             HStack(spacing:8) {
                 Image(systemName:"terminal.fill").font(.title3).foregroundStyle(.secondary)
-                Text("Codex 重置倒计时").font(.system(size:15,weight:.semibold))
+                Text("AI 管理面板").font(.system(size:15,weight:.semibold))
                 Spacer()
                 Text(checking ? "更新中" : "下次查询 " + Beijing.time(manager.nextPoll))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -37,6 +37,7 @@ struct MenuBarContentView: View {
                         }
                 }
             }
+            ClaudeQuotaView(now: manager.now)
             if let account = editor {
                 HStack {
                     Text(account.alias).foregroundStyle(.secondary)
@@ -129,7 +130,7 @@ struct MenuBarContentView: View {
                     }
                     Toggle("登录时启动",isOn:Binding(get:{manager.loginItem},set:{_ in manager.toggleStartup()}))
                     Divider()
-                    Button("退出 Codex 额度") { NSApp.terminate(nil) }
+                    Button("退出 AI 管理面板") { NSApp.terminate(nil) }
                 }.menuStyle(.borderlessButton).fixedSize()
             }.font(.callout)
             if !manager.titleReport.isEmpty {

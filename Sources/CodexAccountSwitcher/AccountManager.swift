@@ -454,7 +454,7 @@ final class AccountManager: ObservableObject {
     }
     func dismissLatest() { latest = nil; prefs.removeObject(forKey:"latest") }
     func testAlert() {
-        post(Notice("test.\(UUID())","Codex 额度 · 测试提醒","低于或等于 20%、重置前 30 分钟、额度回升和 X 新消息都会在这里提醒。"))
+        post(Notice("test.\(UUID())","AI 管理面板 · 测试提醒","低于或等于 20%、重置前 30 分钟、额度回升和 X 新消息都会在这里提醒。"))
     }
     func toggleStartup() {
         do {

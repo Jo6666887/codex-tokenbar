@@ -9,6 +9,16 @@ private func equal<T: Equatable>(_ a:T,_ b:T, line: UInt = #line) {
 struct QuotaTests {
     static func main() async throws {
         let t = QuotaTests()
+        let date = Date(timeIntervalSince1970: 1000)
+        let usage = try ClaudeUsage(input: Data(#"{"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1100},"seven_day":{"used_percentage":100,"resets_at":2000}}}"#.utf8), now: date)
+        equal(usage.five_hour?.remaining(at: date), 76.5)
+        equal(usage.seven_day?.remaining(at: date), 0)
+        equal(usage.five_hour?.remaining(at: date.addingTimeInterval(100)), nil)
+        let partial = try ClaudeUsage(input: Data(#"{"rate_limits":{"five_hour":{},"seven_day":{"used_percentage":0,"resets_at":2000}}}"#.utf8), now: date)
+        equal(partial.five_hour?.remaining(at: date), nil)
+        equal(partial.seven_day?.remaining(at: date), 100)
+        let empty = try ClaudeUsage(input: Data("{}".utf8), now: date)
+        equal(empty.seven_day?.remaining(at: date), nil)
         try t.testLimitParsing()
         t.testTwoWindows()
         t.testExpiry()

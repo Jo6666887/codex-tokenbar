@@ -32,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     static func main() {
         umask(0o077)
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.dropFirst().first == "--claude-status" {
+            do { try ClaudeUsage.capture() } catch { exit(1) }
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -96,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             return title + "  " + (slot.current(model.now) ? "" : "上次数据  ") + windows
         }.joined(separator:"\n")
         b.toolTip = "左键查看额度 · 右键切换账号 · 数字为剩余百分比 · 下划线标记最近使用\n" + info
-        b.setAccessibilityLabel("Codex 额度 " + labels.joined(separator:"，"))
+        b.setAccessibilityLabel("AI 管理面板 " + labels.joined(separator:"，"))
     }
     private func show() {
         guard let button = item.button, !panel.isShown else { return }

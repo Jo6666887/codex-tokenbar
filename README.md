@@ -1,6 +1,20 @@
-# Codex TokenBar
+# AI 管理面板 · Codex TokenBar
 
-在 macOS 菜单栏同时查看多个 Codex 账号的剩余额度和重置倒计时。右键点菜单栏就能切换账号窗口，左键打开面板查看详情。安装后应用名为 **Codex 额度**。
+在 macOS 菜单栏同时查看多个 Codex 账号的剩余额度和重置倒计时。右键点菜单栏就能切换账号窗口，左键打开面板查看详情。安装后应用名为 **AI 管理面板**。
+
+## Claude 额度同步（0.9.0）
+
+安装后点「接入 Claude Code」，用最新版 Claude Code 执行 `claude auth login`，选择订阅账号，重新打开交互会话并发送消息。Claude 桌面端和 CLI 分别登录。点击「官方用量」可核对当前浏览器账号。
+
+面板显示本机 Claude Code 最近一次[状态栏上报](https://code.claude.com/docs/en/statusline)的 5 小时和每周剩余比例、倒计时。悬停查看北京时间。数据随 Claude Code 的模型响应更新，桌面端单独使用时可能滞后。超过 15 分钟的上报时间显示为橙色，重置后等待新数据。切换账号后请等待新响应。面板刷新只重读本地快照。
+
+如已有 `~/.claude/settings.json`，接入按钮会复制命令并保留原文件。将以下字段合并到配置中，按实际安装位置调整路径。已有状态栏脚本时，可把同一份标准输入 JSON 也传给此命令并将输出重定向到 /dev/null。
+
+```json
+{"statusLine":{"type":"command","command":"\"$HOME/Applications/AI 管理面板.app/Contents/MacOS/CodexAccountSwitcher\" --claude-status"}}
+```
+
+本机 `~/Library/Application Support/CodexMeter/ClaudeUsage.json` 仅保存两项额度、重置时间与采样时间。移除配置中的对应命令即可停用。升级时请退出旧版「Codex 额度」，保留原来的 CodexMeter 数据目录。
 
 ## 日常使用
 
@@ -55,7 +69,7 @@ swift run MeterChecks
 open dist
 ```
 
-1. 将生成的「Codex 额度.app」拖到「应用程序」文件夹。更新时请先退出旧版菜单栏工具，并等登录过程结束。
+1. 将生成的「AI 管理面板.app」拖到「应用程序」文件夹。更新时请先退出旧版菜单栏工具，并等登录过程结束。
 2. 打开应用。A 使用本机 Codex 的登录，点「新建账号」，在 Chrome 的官方授权页面选择另一个账号。
 3. 需要系统提醒时允许通知。登录时启动可在面板的「设置」里调整。
 
