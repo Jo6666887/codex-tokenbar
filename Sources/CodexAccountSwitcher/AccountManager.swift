@@ -47,6 +47,25 @@ final class AccountManager: ObservableObject {
             if dailyTitles { prefs.set(TitleSchedule.calendar.startOfDay(for:Date()),forKey:"titlesEnabledAt") }
         }
     }
+    @Published var claude: ClaudeUsage?
+    @Published var grok: GrokUsage?
+    private var readingServices = false
+
+    private func updateServices() {
+        guard !readingServices else { return }
+        readingServices = true
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                (try? JSONDecoder().decode(ClaudeUsage.self, from: Data(contentsOf: ClaudeUsage.file)),
+                 GrokUsage.load())
+            }.value
+            claude = result.0
+            grok = result.1
+            readingServices = false
+            changed?()
+        }
+    }
+
     @Published var now = Date()
     @Published var nextPoll = Date()
     @Published private(set) var systemSlot: Int? = 0
@@ -288,6 +307,7 @@ final class AccountManager: ObservableObject {
     func tick() {
         updateRunning()
         now = Date()
+        updateServices()
         scheduleTitles()
         if now >= nextPoll { refresh() }
         if now >= nextNews { fetchNews() }
@@ -297,6 +317,7 @@ final class AccountManager: ObservableObject {
     func opened() {
         updateRunning()
         now = Date()
+        updateServices()
         if now.timeIntervalSince(lastUpdate) >= 90 { refresh() }
         if now >= nextNews { fetchNews() }
         unread = nil
@@ -321,6 +342,7 @@ final class AccountManager: ObservableObject {
         guard !busy else { return }
         busy = true
         now = Date()
+        updateServices()
         nextPoll = now.addingTimeInterval(300)
         for i in slots.indices { slots[i].checking = slots[i].configured || slots[i].reading != nil || i == 0 }
         changed?()
@@ -360,6 +382,7 @@ final class AccountManager: ObservableObject {
                 }
             }
             now = Date()
+            updateServices()
             lastUpdate = now
             var wait: Double = slots.contains(where: { $0.error == .offline }) || !pendingURLs.isEmpty ? 60 : 300
             for i in slots.indices {

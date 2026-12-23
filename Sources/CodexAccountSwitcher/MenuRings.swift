@@ -9,15 +9,15 @@ enum MenuRings {
         var active:Bool
     }
 
-    static func image(_ gauges:[Gauge],unread:Bool,extra:Int) -> NSImage {
-        let size = NSSize(width:CGFloat(gauges.count*23 + (extra > 0 ? 22 : 0)),height:22)
+    static func image(_ gauges:[Gauge],unread:Bool,serviceStart:Int) -> NSImage {
+        let size = NSSize(width:CGFloat(gauges.count*23 + 5),height:22)
         return NSImage(size:size,flipped:false) { _ in
             for (i,gauge) in gauges.enumerated() {
-                let center = NSPoint(x:CGFloat(i*23)+11.5,y:11.5)
+                let center = NSPoint(x:CGFloat(i*23)+11.5 + (i >= serviceStart ? 5 : 0),y:11.5)
                 let disk = NSBezierPath(ovalIn:NSRect(x:center.x-10,y:center.y-10,width:20,height:20))
                 NSColor(white:0.08,alpha:0.78).setFill()
                 disk.fill()
-                NSColor.white.withAlphaComponent(0.32).setStroke()
+                (i >= serviceStart ? gauge.color.withAlphaComponent(0.65) : NSColor.white.withAlphaComponent(0.32)).setStroke()
                 disk.lineWidth = 1
                 disk.stroke()
                 if gauge.fraction > 0 {
@@ -33,7 +33,6 @@ enum MenuRings {
                     NSBezierPath(roundedRect:NSRect(x:center.x-3,y:0,width:6,height:2),xRadius:1,yRadius:1).fill()
                 }
             }
-            if extra > 0 { drawText("+\(extra)",at:NSPoint(x:size.width-11,y:11),size:10) }
             if unread {
                 NSColor.systemRed.setFill()
                 NSBezierPath(ovalIn:NSRect(x:size.width-5,y:17,width:5,height:5)).fill()

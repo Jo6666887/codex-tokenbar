@@ -37,7 +37,7 @@ struct MenuBarContentView: View {
                         }
                 }
             }
-            ClaudeQuotaView(now: manager.now)
+            ServiceQuotas(now: manager.now, width: width - 28, sample: manager.claude, grok: manager.grok)
             if let account = editor {
                 HStack {
                     Text(account.alias).foregroundStyle(.secondary)

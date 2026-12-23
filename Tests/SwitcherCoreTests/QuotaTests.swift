@@ -19,6 +19,25 @@ struct QuotaTests {
         equal(partial.seven_day?.remaining(at: date), 100)
         let empty = try ClaudeUsage(input: Data("{}".utf8), now: date)
         equal(empty.seven_day?.remaining(at: date), nil)
+        let payload = #"{"value":{"kind":"present","reading":{"readAtMs":1000000,"usage":{"percentUsed":42.5,"nextResetMs":1200000}},"expiresAtMs":1300000}}"#
+        let grok = GrokUsage(payload: Data(payload.utf8))
+        equal(grok?.remaining(at: date), 57.5)
+        equal(grok?.remaining(at: date.addingTimeInterval(200)), nil)
+        equal(grok?.remaining(at: date.addingTimeInterval(-1)), nil)
+        for invalid in ["-1", "101", "null"] {
+            equal(GrokUsage(payload: Data(payload.replacingOccurrences(of: "42.5", with: invalid).utf8))?.remaining, nil)
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent("sand-client-persistence")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = Data(("\"sand.client.slice.account.test.weekly-usage.cache\"\n" + payload).utf8)
+        try fixture.write(to: directory.appendingPathComponent("test.kblob"))
+        equal(GrokUsage.load(root: root)?.remaining, nil)
+        try Data(#"{"signedIn":true}"#.utf8).write(to: root.appendingPathComponent("desktop-status.json"))
+        equal(GrokUsage.load(root: root)?.remaining, 57.5)
+        try fixture.write(to: directory.appendingPathComponent("second.kblob"))
+        equal(GrokUsage.load(root: root)?.remaining, nil)
         try t.testLimitParsing()
         t.testTwoWindows()
         t.testExpiry()
@@ -37,7 +56,7 @@ struct QuotaTests {
         t.testPlans()
         t.testVisibleMessages()
         t.testDailyTitles()
-        print("PASS: 18 test groups")
+        print("PASS: 19 test groups")
         if CommandLine.arguments.contains("--profiles") {
             let fm = FileManager.default
             let first = fm.homeDirectoryForCurrentUser.appendingPathComponent(".codex")

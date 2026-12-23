@@ -77,16 +77,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func update() {
         guard let b = item.button else { return }
         let palette:[NSColor] = [.systemBlue,.systemTeal,.systemPurple,.systemIndigo,.systemPink]
-        let gauges = model.slots.prefix(4).enumerated().map { i,slot -> MenuRings.Gauge in
+        var gauges = model.slots.enumerated().map { i,slot -> MenuRings.Gauge in
             let w = slot.reading?.quota.tightest
             let valid = slot.current(model.now) && w != nil
             let text = valid ? String(w!.percent.dropLast()) : (slot.error != nil || slot.issue != nil ? "!" : "–")
             let fraction = valid ? (w!.remainingPercent / 100) : 0
-            return .init(label:text,fraction:fraction,color:fraction <= 0.2 ? .systemOrange : palette[i],active:model.active == i)
+            return .init(label:text,fraction:fraction,color:fraction <= 0.2 ? .systemOrange : palette[i % palette.count],active:model.active == i)
+        }
+        let services: [(String, Double?, NSColor)] = [
+            ("Claude 5 小时", model.claude?.five_hour?.remaining(at: model.now), .systemOrange),
+            ("Claude 每周", model.claude?.seven_day?.remaining(at: model.now), .systemOrange),
+            ("Grok Bot 每周", model.grok?.remaining(at: model.now), .systemIndigo)
+        ]
+        let serviceLabels = services.map { name, value, color in
+            let label = value.map { $0 > 0 && $0 < 1 ? "<1" : String(Int($0)) } ?? "–"
+            gauges.append(.init(label: label, fraction: (value ?? 0) / 100, color: color, active: false))
+            return name + (value == nil ? " 待更新" : " 剩余 " + label + "%")
         }
         b.title = ""
         b.imagePosition = .imageOnly
-        b.image = MenuRings.image(gauges,unread:model.unread != nil,extra:model.slots.count-gauges.count)
+        b.image = MenuRings.image(gauges,unread:model.unread != nil,serviceStart:model.slots.count)
         let labels = model.slots.enumerated().map { i,slot in
             (model.active == i ? "•" : "") + slot.name + " " + slot.badge(model.now)
         }
@@ -102,8 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             let title = slot.name + " " + model.runningLabel(i) + (model.note(i).map { " · " + $0 } ?? "")
             return title + "  " + (slot.current(model.now) ? "" : "上次数据  ") + windows
         }.joined(separator:"\n")
-        b.toolTip = "左键查看额度 · 右键切换账号 · 数字为剩余百分比 · 下划线标记最近使用\n" + info
-        b.setAccessibilityLabel("AI 管理面板 " + labels.joined(separator:"，"))
+        b.toolTip = "左键查看额度 · 右键切换账号 · 数字为剩余百分比 · 下划线标记最近使用\n" + info + "\n" + serviceLabels.joined(separator:"\n")
+        b.setAccessibilityLabel("AI 管理面板 " + (labels + serviceLabels).joined(separator:"，"))
     }
     private func show() {
         guard let button = item.button, !panel.isShown else { return }
